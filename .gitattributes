@@ -1,0 +1,6 @@
+# Left out of the archive Composer downloads from the mirror: only what runs.
+/tests export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/phpstan.neon.dist export-ignore
+/phpunit.xml.dist export-ignore

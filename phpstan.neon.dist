@@ -1,0 +1,9 @@
+parameters:
+    level: max
+    paths:
+        - src
+    phpVersion:
+        min: 80100
+        max: 80599
+    # The SDK checks what callers pass at run time too: a docblock's list<string> isn't enforced by PHP.
+    treatPhpDocTypesAsCertain: false
