@@ -44,7 +44,7 @@ $src = $octa->embedUrl($otp);
 > - **A fresh OTP every time.** Create one each time you serve the page, and don't cache that page.
 > - **The key stays on your server.** Load it from the environment or a secret store, never from your repository.
 
-Runnable apps are in the [examples](https://github.com/OctaVideo/octavideo-sdk/tree/main/examples): a plain PHP page that plays a video, an upload script, and a backend for browser uploads.
+The [PHP SDK guide](https://docs.octavideo.tech/developers/sdks/php) goes further, and the [tutorial](https://docs.octavideo.tech/developers/tutorial) builds a watch page and an upload script step by step.
 
 ## API at a glance
 
@@ -170,7 +170,7 @@ $video = $octa->completeUpload($videoId, $body['parts']);
 echo json_encode($video);
 ```
 
-startUpload creates the upload and gets a URL for each of its parts (100 a call). Anyone who has one of these URLs can write that part, so don't log them: var_dump and print_r show them without their signature, but `url`, json_encode and var_export give them whole. continueUpload gives fresh URLs for the parts storage doesn't have yet, with the parts it has: the uploader asks for them when its URLs near their hour, and to resume an upload. Each URL works for one hour. Once the video exists, startUpload returns it even if some URLs can't be fetched (the API failing after the create): those are left out, and the uploader asks for them with continueUpload. That way the page always learns the video's ID. A complete backend, with the error answers the uploader expects, is in the [browser upload examples](https://github.com/OctaVideo/octavideo-sdk/tree/main/examples/browser-upload).
+startUpload creates the upload and gets a URL for each of its parts (100 a call). Anyone who has one of these URLs can write that part, so don't log them: var_dump and print_r show them without their signature, but `url`, json_encode and var_export give them whole. continueUpload gives fresh URLs for the parts storage doesn't have yet, with the parts it has: the uploader asks for them when its URLs near their hour, and to resume an upload. Each URL works for one hour. Once the video exists, startUpload returns it even if some URLs can't be fetched (the API failing after the create): those are left out, and the uploader asks for them with continueUpload. That way the page always learns the video's ID. The [uploader's README](https://www.npmjs.com/package/@octavideo/uploader) shows the error answers it expects from your server.
 
 ## Your videos
 
@@ -257,18 +257,17 @@ On PHP 8.2 and later, the key is also hidden from the arguments a stack trace sh
 
 ## Documentation
 
-- [SDKs overview](https://docs.octavideo.tech/developers/sdks)
+- [PHP SDK guide](https://docs.octavideo.tech/developers/sdks/php) and its [reference](https://docs.octavideo.tech/developers/sdks/php/reference)
 - [Secure playback](https://docs.octavideo.tech/developers/secure-playback) and [Upload from your server](https://docs.octavideo.tech/developers/uploads)
 - [Errors](https://docs.octavideo.tech/developers/errors): every code the API answers with
 - [API reference](https://docs.octavideo.tech/api-reference)
-- [Examples](https://github.com/OctaVideo/octavideo-sdk/tree/main/examples): a plain PHP page, an upload script, a backend for browser uploads
-- [Changelog](https://github.com/OctaVideo/octavideo-sdk/blob/main/CHANGELOG.md)
+- [Build it step by step](https://docs.octavideo.tech/developers/tutorial): a page that plays a protected video, and a script that uploads new ones
 
 ## Support
 
 - Product and integration help: [support@octavideo.tech](mailto:support@octavideo.tech)
 - Everything else: [help@octavideo.tech](mailto:help@octavideo.tech)
-- Security issues: please report them privately, as [SECURITY.md](https://github.com/OctaVideo/octavideo-sdk/blob/main/SECURITY.md) explains.
+- Security issues: please report them privately, to [support@octavideo.tech](mailto:support@octavideo.tech) with "Security" in the subject.
 
 Never send your API key, an OTP or an upload part's address in a message or an issue.
 
