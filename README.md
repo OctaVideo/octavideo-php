@@ -180,6 +180,7 @@ use OctaVideo\VideoStatus;
 $video = $octa->getVideo($videoId);
 // $video->status: UPLOADING, QUEUED, PROCESSING, READY or FAILED ($video->error says why)
 // $video->durationSeconds, $video->renditions, $video->chapters
+// $video->posterUrl: its cover, for your own pages (from 0.2.0)
 
 $cursor = null;
 do {
@@ -192,6 +193,8 @@ do {
 ```
 
 listVideos also filters by q (part of the title, or a whole video ID), ids (up to 100) and collectionId ('none' for the videos in no collection), and pages by page or cursor. Each page has total and counts, the number of videos for each status. Cancelled uploads aren't listed, but getVideo still finds them, FAILED with the error CANCELLED.
+
+posterUrl, on both calls, is the address of the video's cover: a JPEG that anyone with the address can open, with no OTP. It's null until the video is READY, and for a video with no cover. The address can change, so read it again rather than storing it.
 
 ## Errors
 

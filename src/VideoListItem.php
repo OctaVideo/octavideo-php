@@ -23,6 +23,11 @@ class VideoListItem extends Video
         public readonly ?string $error,
         /** Its length, once the encoder has read it. */
         public readonly int|float|null $durationSeconds,
+        /**
+         * Its cover, a JPEG that anyone with the address can open: for your own pages' lists. null until the video is
+         * READY, and for a video with no cover. The address can change, so read it again rather than storing it.
+         */
+        public readonly ?string $posterUrl = null,
     ) {
         parent::__construct(
             $id,
@@ -37,9 +42,22 @@ class VideoListItem extends Video
         );
     }
 
+    /** A video serialized by 0.1.0 (in an app's cache, say) has no cover: null, not an uninitialized property. */
+    public function __wakeup(): void
+    {
+        if (!array_key_exists('posterUrl', get_object_vars($this))) {
+            // Allowed: it's still uninitialized here. PHPStan's rule knows constructors only.
+            $this->posterUrl = null; // @phpstan-ignore property.readOnlyAssignNotInConstructor
+        }
+    }
+
     /** @return array<string, mixed> */
     public function jsonSerialize(): array
     {
-        return parent::jsonSerialize() + ['error' => $this->error, 'durationSeconds' => $this->durationSeconds];
+        return parent::jsonSerialize() + [
+            'error' => $this->error,
+            'durationSeconds' => $this->durationSeconds,
+            'posterUrl' => $this->posterUrl,
+        ];
     }
 }

@@ -36,7 +36,7 @@ use OctaVideo\Internal\UploadPlan;
 final class OctaVideo
 {
     /** This SDK's version, sent in the User-Agent. */
-    public const VERSION = '0.1.0';
+    public const VERSION = '0.2.0';
     public const DEFAULT_API_URL = 'https://api.octavideo.tech';
     public const DEFAULT_PLAYER_URL = 'https://player.octavideo.tech';
 

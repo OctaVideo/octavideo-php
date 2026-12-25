@@ -85,11 +85,19 @@ final class LocalStackTest extends TestCase
     public function testListsVideosByIdAndReadsOne(): void
     {
         $ids = [$this->seed['ready_video'], $this->seed['uploading_video']];
-        $listed = array_map(static fn ($v) => $v->id, $this->octa->listVideos(ids: $ids)->videos);
+        $covers = [];
+        foreach ($this->octa->listVideos(ids: $ids)->videos as $v) {
+            $covers[$v->id] = $v->posterUrl;
+        }
+        $listed = array_keys($covers);
         sort($listed);
         sort($ids);
         self::assertSame($ids, $listed);
-        self::assertSame('READY', $this->octa->getVideo($this->seed['ready_video'])->status);
+        $ready = $this->octa->getVideo($this->seed['ready_video']);
+        self::assertSame('READY', $ready->status);
+        self::assertStringEndsWith("/{$ready->id}/poster/1.jpg", (string) $ready->posterUrl);
+        self::assertSame($ready->posterUrl, $covers[$ready->id]);
+        self::assertNull($covers[$this->seed['uploading_video']]);
         $this->expectException(NotFoundException::class);
         $this->octa->getVideo('00000000-0000-4000-8000-000000000000');
     }

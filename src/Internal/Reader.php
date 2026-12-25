@@ -152,7 +152,11 @@ final class Reader
         $o = $this->record($value, 'video');
         return new VideoListItem(
             ...$this->videoFields($o),
-            ...[$this->nullableString($o, 'error'), $this->nullableNumber($o, 'duration_s')],
+            ...[
+                $this->nullableString($o, 'error'),
+                $this->nullableNumber($o, 'duration_s'),
+                $this->nullableString($o, 'poster_url'),
+            ],
         );
     }
 
@@ -229,6 +233,7 @@ final class Reader
                 $renditions,
                 $r->nullableInt($o, 'part_size_bytes'),
                 $r->nullableInt($o, 'part_count'),
+                $r->nullableString($o, 'poster_url'),
             ],
         );
     }

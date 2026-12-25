@@ -163,6 +163,7 @@ final class VideosTest extends ClientTestCase
         self::assertVideo(Fixtures::data($f), $v);
         self::assertNull($v->error);
         self::assertNull($v->durationSeconds);
+        self::assertNull($v->posterUrl);
         self::assertSame('NONE', $v->transcriptStatus);
         self::assertSame([], $v->chapters);
         self::assertSame([], $v->renditions);
@@ -185,6 +186,63 @@ final class VideosTest extends ClientTestCase
         self::assertIsArray($json);
         self::assertArrayNotHasKey('partSizeBytes', $json);
         self::assertArrayNotHasKey('partCount', $json);
+    }
+
+    public function testGetVideoReadsAVideosCover(): void
+    {
+        $f = Fixtures::video('video-cover');
+        $id = self::idOf($f);
+        $transport = new FakeTransport(Fixtures::answer($f));
+        $v = $this->client($transport)->getVideo($id);
+
+        self::assertSent($transport->last(), $f, $id);
+        self::assertMatchesRegularExpression('~^https://cdn\.octavideo\.tech/p/l/.+/poster/1\.jpg$~', (string) $v->posterUrl);
+        self::assertSame(Fixtures::data($f)['poster_url'], $v->posterUrl);
+        self::assertSame(1480, $v->durationSeconds);
+        self::assertNull($v->partCount);
+        $json = json_decode((string) json_encode($v), true);
+        self::assertIsArray($json);
+        self::assertSame($v->posterUrl, $json['posterUrl']);
+    }
+
+    public function testACoverThatIsNullOrMissingReadsAsNullAndOneThatIsNoStringIsRefused(): void
+    {
+        $data = Fixtures::data(Fixtures::video('video-cover'));
+        $without = $data;
+        unset($without['poster_url']);
+        foreach ([['poster_url' => null] + $data, $without] as $answer) {
+            $v = $this->client(new FakeTransport(Fixtures::json(200, ['data' => $answer])))->getVideo('x');
+            self::assertNull($v->posterUrl);
+        }
+        $transport = new FakeTransport(Fixtures::json(200, ['data' => ['poster_url' => 1] + $data]));
+        $e = self::thrown(ApiException::class, fn () => $this->client($transport)->getVideo('x'));
+        self::assertInstanceOf(ApiException::class, $e);
+        self::assertSame('unexpected_response', $e->errorCode);
+        self::assertStringContainsString('poster_url', $e->getMessage());
+    }
+
+    public function testAVideoSerializedBeforeCoversReadsWithNone(): void
+    {
+        $f = Fixtures::video('video-cover');
+        $list = Fixtures::video('list-cover');
+        $details = $this->client(new FakeTransport(Fixtures::answer($f)))->getVideo('x');
+        $item = $this->client(new FakeTransport(Fixtures::answer($list)))->listVideos()->videos[0];
+        foreach ([$details, $item] as $video) {
+            // What 0.1.0 wrote: the same object, with one property fewer.
+            $cover = 's:9:"posterUrl";' . serialize($video->posterUrl);
+            $old = str_replace($cover, '', serialize($video), $removed);
+            self::assertSame(1, $removed);
+            $count = count(get_object_vars($video));
+            $old = preg_replace('/^(O:\d+:"[^"]+":)' . $count . ':/', '${1}' . ($count - 1) . ':', $old, 1, $counted);
+            self::assertSame(1, $counted);
+
+            $read = unserialize((string) $old);
+            self::assertInstanceOf($video::class, $read);
+            self::assertNull($read->posterUrl);
+            self::assertSame($video->id, $read->id);
+            self::assertStringContainsString('"posterUrl":null', (string) json_encode($read));
+            self::assertEquals($video, unserialize(serialize($video)));
+        }
     }
 
     public function testGetVideoReadsACancelledUploadFailedCancelled(): void
@@ -278,6 +336,22 @@ final class VideosTest extends ClientTestCase
         self::assertSame($meta['next_cursor'], $list->nextCursor);
         self::assertNotNull($list->nextCursor);
         self::assertSame($meta['counts'], $list->counts);
+    }
+
+    public function testListVideosReadsEachVideosCoverNullForOneThatHasNone(): void
+    {
+        $f = Fixtures::video('list-cover');
+        $ids = Fixtures::record(Fixtures::request($f)['query'])['ids'];
+        self::assertIsArray($ids);
+        $transport = new FakeTransport(Fixtures::answer($f));
+        $list = $this->client($transport)->listVideos(ids: array_values(array_map('strval', $ids)));
+
+        self::assertSent($transport->last(), $f);
+        $data = Fixtures::record(Fixtures::record($f['response'])['body'])['data'];
+        self::assertIsArray($data);
+        self::assertSame(array_column($data, 'poster_url'), array_map(static fn ($v) => $v->posterUrl, $list->videos));
+        self::assertIsString($list->videos[0]->posterUrl);
+        self::assertNull($list->videos[1]->posterUrl);
     }
 
     public function testListVideosSendsIdsAsOneParameterPerId(): void
@@ -688,7 +762,7 @@ final class VideosTest extends ClientTestCase
         self::assertSame('2026-12-04T16:06:35.225Z', $json['createdAt']);
         self::assertSame(
             ['id', 'libraryId', 'collectionId', 'title', 'description', 'status', 'declaredSizeBytes', 'sourceSizeBytes', 'createdAt',
-                'error', 'durationSeconds', 'transcriptStatus', 'chapters', 'renditions', 'partSizeBytes', 'partCount'],
+                'error', 'durationSeconds', 'posterUrl', 'transcriptStatus', 'chapters', 'renditions', 'partSizeBytes', 'partCount'],
             array_keys($json),
         );
         $otp = $this->client(new FakeTransport(Fixtures::answer(Fixtures::otp('created'))))->createOtp('v');

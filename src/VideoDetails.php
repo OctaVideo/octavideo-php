@@ -32,6 +32,7 @@ final class VideoDetails extends VideoListItem
         public readonly ?int $partSizeBytes = null,
         /** UPLOADING only. */
         public readonly ?int $partCount = null,
+        ?string $posterUrl = null,
     ) {
         parent::__construct(
             $id,
@@ -45,6 +46,7 @@ final class VideoDetails extends VideoListItem
             $createdAt,
             $error,
             $durationSeconds,
+            $posterUrl,
         );
     }
 
