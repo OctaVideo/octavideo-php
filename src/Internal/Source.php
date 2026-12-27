@@ -14,6 +14,8 @@ use OctaVideo\Exception\InvalidArgumentException;
  */
 final class Source
 {
+    private const HASH_CHUNK = 256 * 1024;
+
     /** @param resource $handle */
     private function __construct(
         private $handle,
@@ -85,6 +87,22 @@ final class Source
             $bytes .= $chunk;
         }
         return $bytes;
+    }
+
+    /** The MD5 of `$length` bytes from `$offset`, in hex, read a little at a time. */
+    public function md5(int $offset, int $length): string
+    {
+        $hash = hash_init('md5');
+        while ($length > 0) {
+            $bytes = $this->read($offset, min($length, self::HASH_CHUNK));
+            if ($bytes === '') {
+                break; // the file got shorter
+            }
+            hash_update($hash, $bytes);
+            $offset += strlen($bytes);
+            $length -= strlen($bytes);
+        }
+        return hash_final($hash);
     }
 
     /** Closes the file if the SDK opened it; a stream the caller gave stays open. */

@@ -71,6 +71,21 @@ final class UploadPlan
         );
     }
 
+    /**
+     * Whether the parts storage has are this file's: a part's ETag is the MD5 of its bytes. False when it has none yet
+     * (there's nothing to win), or when any differs: another file with the same title and size.
+     */
+    public function matches(Source $source): bool
+    {
+        foreach ($this->done as $part) {
+            $md5 = strtolower(str_replace('"', '', $part->etag));
+            if ($source->md5($this->offsetOf($part->partNumber), $this->lengthOf($part->partNumber)) !== $md5) {
+                return false;
+            }
+        }
+        return $this->done !== [];
+    }
+
     public function offsetOf(int $part): int
     {
         return ($part - 1) * $this->partSizeBytes;

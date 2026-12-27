@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace OctaVideo\Tests;
 
+use OctaVideo\Exception\AuthenticationException;
+use OctaVideo\Exception\ConnectionException;
 use OctaVideo\Exception\InvalidArgumentException;
 use OctaVideo\Internal\TransportFailure;
 use OctaVideo\OctaVideo;
@@ -122,6 +124,57 @@ final class KeySecrecyTest extends ClientTestCase
         } finally {
             ini_set('zend.exception_ignore_args', $previous === false ? '0' : $previous);
         }
+    }
+
+    /** @return iterable<string, array{string, mixed, list<\OctaVideo\Internal\Answer|TransportFailure>, class-string<\Throwable>}> */
+    public static function handleUploadFailures(): iterable
+    {
+        $upload = Fixtures::record(Fixtures::record(Fixtures::load('upload-token')['good'])[0])['upload'];
+        $done = Fixtures::json(200, ['data' => [
+            'video_id' => 'v', 'status' => 'QUEUED', 'declared_size_bytes' => 1, 'part_size_bytes' => 1, 'part_count' => 1, 'uploaded_bytes' => 1,
+            'uploaded_part_count' => 1, 'progress_percent' => 100, 'parts' => [], 'missing_parts' => [],
+        ]]);
+        yield 'no user' => [' ', ['action' => 'ping'], [], InvalidArgumentException::class];
+        yield 'a wrong key' => ['teacher-1', ['action' => 'start', 'sizeBytes' => 1], [Fixtures::answer(Fixtures::otp('invalid-api-key'))], AuthenticationException::class];
+        yield 'the API down' => ['teacher-1', ['action' => 'cancel', 'upload' => $upload], [new TransportFailure(false, 'cURL error 7')], ConnectionException::class];
+        yield 'onUploaded' => ['teacher-1', ['action' => 'complete', 'upload' => $upload], [$done, Fixtures::answer(Fixtures::video('video-uploading'))], \RuntimeException::class];
+    }
+
+    /**
+     * handleUpload signs with the key: it's in none of its exceptions, onUploaded's included, whatever the PHP version.
+     *
+     * @param list<\OctaVideo\Internal\Answer|TransportFailure> $answers
+     * @param class-string<\Throwable> $class
+     */
+    #[DataProvider('handleUploadFailures')]
+    public function testIsNotInTheExceptionsOfHandleUpload(string $userId, mixed $request, array $answers, string $class): void
+    {
+        $previous = ini_set('zend.exception_ignore_args', '0');
+        try {
+            $octa = $this->client(new FakeTransport(...$answers), ['maxRetries' => 0]);
+            $e = self::thrown($class, static fn () => $octa->handleUpload($request, userId: $userId, onUploaded: static fn () => throw new \RuntimeException('mine')));
+            self::assertStringContainsString('handleUpload', $e->getTraceAsString());
+            for ($x = $e; $x !== null; $x = $x->getPrevious()) {
+                foreach ([$x->getMessage(), $x->getTraceAsString(), print_r($x->getTrace(), true), (string) $x] as $text) {
+                    self::assertStringNotContainsString('ovk_test', $text);
+                }
+            }
+        } finally {
+            ini_set('zend.exception_ignore_args', $previous === false ? '0' : $previous);
+        }
+    }
+
+    public function testIsNotInHandleUploadsAnswerNorInTheNameItSigns(): void
+    {
+        $case = Fixtures::record(Fixtures::record(Fixtures::load('handle-upload')['cases'])[1]);
+        $answers = array_map(
+            static fn (array $call) => Fixtures::json($call['status'], $call['answer']),
+            array_values(Fixtures::record($case['api'])),
+        );
+        $answer = $this->client(new FakeTransport(...$answers))->handleUpload($case['request'], userId: 'teacher-1');
+        $signature = explode('.', $answer['upload'] ?? '')[1] ?? '';
+        self::assertSame(32, strlen((string) base64_decode(strtr($signature, '-_', '+/'), true)));
+        self::assertStringNotContainsString('ovk_test', print_r($answer, true) . base64_decode(strtr($signature, '-_', '+/')));
     }
 
     private function key(): string

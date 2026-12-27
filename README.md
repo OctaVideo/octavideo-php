@@ -4,13 +4,13 @@
 [![PHP](https://img.shields.io/packagist/dependency-v/octavideo/octavideo-php/php)](https://www.php.net)
 [![Docs](https://img.shields.io/badge/docs-docs.octavideo.tech-blue)](https://docs.octavideo.tech/developers/sdks)
 
-The official PHP SDK for [OctaVideo](https://octavideo.tech). Play your videos securely on your own site with one-time playback passwords (OTPs), upload videos to your library from your server, and read their status. No dependencies beyond PHP's cURL and JSON extensions.
+The official PHP SDK for [OctaVideo](https://octavideo.tech). Play your videos securely on your own site with one-time playback passwords (OTPs), upload videos to your library from your server or from your users' browsers, and read their status. No dependencies beyond PHP's cURL and JSON extensions.
 
 ```sh
 composer require octavideo/octavideo-php
 ```
 
-**Contents:** [Requirements](#requirements) · [Quick start](#quick-start) · [API at a glance](#api-at-a-glance) · [Creating an OTP](#creating-an-otp) · [Uploading a video](#uploading-a-video) · [Your videos](#your-videos) · [Errors](#errors) · [Options](#options) · [Documentation](#documentation) · [Support](#support) · [License](#license)
+**Contents:** [Requirements](#requirements) · [Quick start](#quick-start) · [API at a glance](#api-at-a-glance) · [Creating an OTP](#creating-an-otp) · [Uploading a video](#uploading-a-video) · [Upload from a browser](#upload-from-a-browser) · [Your videos](#your-videos) · [Errors](#errors) · [Options](#options) · [Documentation](#documentation) · [Support](#support) · [License](#license)
 
 ## Requirements
 
@@ -54,15 +54,16 @@ The [PHP SDK guide](https://docs.octavideo.tech/developers/sdks/php) goes furthe
 | createOtp($videoId, …) | Creates a playback OTP for one video and one viewer. |
 | embedUrl($otp) | The player's address, with the OTP, for an iframe. |
 | **Uploads** | |
-| uploadFile($file, $title, …) | Uploads a file (a path or a stream) from start to finish: parts, retries, complete. |
-| resumeUpload($videoId, $file) | Finishes a stopped upload: sends only the parts storage doesn't have yet. |
+| uploadFile($file, $title, …) | Uploads a file (a path or a stream) from start to finish: parts, retries, complete. The same call again continues an unfinished upload (from 0.3.0). |
+| handleUpload($request, $userId, …) | For uploads from a page: your one route, for @octavideo/uploader's createUploader. From 0.3.0. |
+| resumeUpload($videoId, $file) | Finishes a stopped upload by its video's ID. |
 | createUpload($title, $sizeBytes) | Starts an upload: a new video, UPLOADING. |
 | getPartUrls($videoId, $from, $to) | Signed addresses for up to 100 parts at a time. |
 | getUploadProgress($videoId) | The parts storage has, and the ones it's missing. |
 | completeUpload($videoId, $parts) | Hands the upload to OctaVideo, which encodes it. |
 | abortUpload($videoId) | Cancels an upload. |
-| startUpload($title, $sizeBytes) | For a browser upload: starts it, with every part's address. |
-| continueUpload($videoId) | For a browser upload: fresh addresses for the parts still missing. |
+| startUpload($title, $sizeBytes) | For browser uploads through routes of your own: starts one, with every part's address. |
+| continueUpload($videoId) | The same: fresh addresses for the parts still missing. |
 | **Videos** | |
 | getVideo($videoId) | One video, with its status (READY when it plays). |
 | listVideos(…) | The library's videos, filtered and paged. |
@@ -90,7 +91,6 @@ The API checks the values, not the package. A ttl of 10, or an ip that isn't an 
 ## Uploading a video
 
 ```php
-use OctaVideo\Upload;
 use OctaVideo\UploadProgressEvent;
 
 $video = $octa->uploadFile(
@@ -98,10 +98,10 @@ $video = $octa->uploadFile(
     'Lesson 1',                                         // 1 to 255 characters
     description: 'Optional, up to 5000 characters.',
     collectionId: $collectionId,                        // optional: a collection of this library
-    onCreated: fn (Upload $upload) => saveVideoId($upload->id), // before any part: keep it, to resume or cancel later
     onProgress: fn (UploadProgressEvent $p) => print("{$p->uploadedBytes} of {$p->totalBytes} bytes\n"),
 );
 
+saveVideoId($video->id); // your own function: createOtp needs the ID to play the video
 // $video->status is QUEUED: OctaVideo encodes it next. getVideo($video->id) says when it's READY.
 ```
 
@@ -111,26 +111,25 @@ uploadFile takes a path on disk or a seekable stream (`fopen($path, 'rb')`, whic
 
 ### When an upload stops
 
-If a part keeps failing, uploadFile throws an `UploadException`. It carries the video's ID, and `getPrevious()` says what went wrong. The parts already sent stay, so resumeUpload sends only the rest, from the same file:
+The network fails, or the script is killed: **run the same call again**, within one day (from 0.3.0). uploadFile looks in your library for an unfinished upload with the same title, description, collection and size, checks that the parts storage has are this file's (by their MD5), and sends only the missing ones. There's nothing to save in between.
 
-```php
-use OctaVideo\Exception\UploadException;
+- **A finished upload** isn't continued: the same call then makes a new video. Save the video's ID, and skip that file next time.
+- **An upload that stopped before its first part arrived** (a part is 16 MiB) isn't continued either: the first video stays UPLOADING. Cancel it with abortUpload and the ID onCreated gave you.
+- **After one day,** storage drops the parts, and the same call starts from zero.
+- **A second call while the first still runs,** for the same file and title, joins it once a part is stored: both return the same video. So abortUpload in one stops the other too.
+- **While it runs,** a part that fails is sent again. If it keeps failing, uploadFile throws an `UploadException` with the video's ID, and `getPrevious()` says what went wrong.
+- **To give up** instead: `$octa->abortUpload($e->videoId)`.
 
-try {
-    $octa->uploadFile($path, $title);
-} catch (UploadException $e) {
-    $octa->resumeUpload($e->videoId, $path); // or $octa->abortUpload($e->videoId)
-}
-```
+To stop an upload yourself, throw from onProgress: uploadFile then throws an `UploadException` with your exception as its previous one, and the parts sent stay for the next run.
 
-To stop an upload yourself, throw from onProgress: uploadFile then throws an `UploadException` with your exception as its previous one, and the parts sent stay. resumeUpload continues it later, in another process too. It checks that the file has the size the upload declared. An upload that is already complete returns its video, and a cancelled one is a `ConflictException` with the code upload_closed.
+`resumeUpload($videoId, $file)` continues one video by its ID, whatever its title. Give it the same file: only its size is checked. An upload that is already complete returns its video, and a cancelled one, or one older than a day, is a `ConflictException` with the code upload_closed.
 
 | Upload option | Default | |
 | --- | --- | --- |
 | concurrency | 4 | Parts sent at once, 1 to 16. |
 | partTimeout | 1800.0 (30 min) | Seconds one part may take, at most 3240 (54 minutes), since its address works for an hour. With the defaults, the uplink must carry 4 parts of 16 MiB in 30 minutes, about 0.3 Mbit/s: on a slower one, lower concurrency. |
 | onProgress | | Called after each part storage accepted, with videoId, uploadedBytes, totalBytes, uploadedParts and totalParts. If it throws, the upload stops with an UploadException. Keep it quick: the parts in flight don't move while it runs. |
-| onCreated | | uploadFile only: called once the video exists, before any part is sent. If it throws, uploadFile throws an UploadException with the video's ID. |
+| onCreated | | uploadFile only: called with the upload once the video exists, before any part is sent. When the upload continues, it's called again with the same ID. If it throws, uploadFile throws an UploadException with the video's ID. |
 
 ### Step by step
 
@@ -154,23 +153,72 @@ $video = $octa->completeUpload($upload->id, $parts); // [new CompletedPart($n, $
 
 createUpload is retried only after a 429: each call creates a video, so after a timeout the video may exist already (listVideos with the status UPLOADING finds it). completeUpload and abortUpload are safe to repeat.
 
-### Uploads from a browser
+## Upload from a browser
 
-With [@octavideo/uploader](https://www.npmjs.com/package/@octavideo/uploader) in the page, your server needs two routes. The first starts the upload and answers with every part's URL; the page sends the parts straight to storage, then calls the second, which completes the upload:
+For a site whose users upload their own videos (instructors, say). The file goes from their browser straight to storage, never through PHP, so `upload_max_filesize` and `post_max_size` don't matter. Your server needs **one route** (from 0.3.0). Check the user, then answer with handleUpload:
 
 ```php
-// POST /api/uploads: { title, sizeBytes }, or { videoId } for fresh URLs
-$answer = isset($body['videoId'])
-    ? $octa->continueUpload($body['videoId']) // check first that the video is this user's
-    : $octa->startUpload($body['title'], $body['sizeBytes']);
-echo json_encode($answer); // videoId, status, declaredSizeBytes, partSizeBytes, partCount, partUrls, uploadedParts
+use OctaVideo\Video;
 
-// POST /api/uploads/{videoId}/complete: { parts }, as the page sends them
-$video = $octa->completeUpload($videoId, $body['parts']);
-echo json_encode($video);
+// POST /api/lessons/{id}/upload
+if (!str_starts_with($_SERVER['CONTENT_TYPE'] ?? '', 'application/json')) {
+    http_response_code(415); // a form on another site can't send JSON
+    exit;
+}
+if ($user === null) {
+    http_response_code(401); // signed out
+    exit;
+}
+$lesson = lessonOf($user, $id); // your own check: is this lesson theirs?
+if ($lesson === null) {
+    http_response_code(403);
+    exit;
+}
+
+header('Content-Type: application/json');
+echo json_encode($octa->handleUpload(
+    file_get_contents('php://input'),
+    userId: $user->id, // from your session, never from the page
+    onUploaded: fn (Video $video) => saveVideoId($lesson->id, $video->id), // your own function
+));
 ```
 
-startUpload creates the upload and gets a URL for each of its parts (100 a call). Anyone who has one of these URLs can write that part, so don't log them: var_dump and print_r show them without their signature, but `url`, json_encode and var_export give them whole. continueUpload gives fresh URLs for the parts storage doesn't have yet, with the parts it has: the uploader asks for them when its URLs near their hour, and to resume an upload. Each URL works for one hour. Once the video exists, startUpload returns it even if some URLs can't be fetched (the API failing after the create): those are left out, and the uploader asks for them with continueUpload. That way the page always learns the video's ID. The [uploader's README](https://www.npmjs.com/package/@octavideo/uploader) shows the error answers it expects from your server.
+The same in Laravel:
+
+```php
+Route::post('/lessons/{lesson}/upload', function (Request $request, Lesson $lesson, OctaVideo $octa) {
+    Gate::authorize('update', $lesson); // your own check
+
+    return response()->json($octa->handleUpload(
+        $request->json()->all(),
+        userId: $request->user()->id,
+        onUploaded: fn (Video $video) => $lesson->update(['video_id' => $video->id]),
+    ));
+})->middleware('auth');
+```
+
+Laravel gives the route its OctaVideo once a service provider has registered one: `$this->app->singleton(OctaVideo::class, fn () => new OctaVideo($libraryId, $apiKey))`.
+
+In the page, with [@octavideo/uploader](https://www.npmjs.com/package/@octavideo/uploader):
+
+```ts
+const uploader = createUploader({ url: '/api/lessons/42/upload' })
+await uploader.upload(file).done
+```
+
+That's the whole of it. If the page is closed, choosing the same file again within one day continues the upload: the page remembers its name, which handleUpload signed with your API key for this user, so nobody else can continue, complete or cancel it. Your server stores nothing for it. If your framework checks a CSRF token, as Laravel does for routes in `routes/web.php`, the page sends it with createUploader's headers option.
+
+| handleUpload option | |
+| --- | --- |
+| userId | Required. Your own ID for the signed-in user, a string or a whole number. Empty or 0 throws: nobody is signed in. |
+| onUploaded | Called with the video once OctaVideo has the whole file. If it throws, so does handleUpload, and the page asks again: it can run more than once for the same video. |
+| title, description | Yours, in place of the page's. |
+| collectionId | A collection to put the video in. |
+| maxSizeBytes | Refuses a larger file, before anything is sent. |
+
+handleUpload takes the request's body, as text or decoded, and returns the array the page needs, a refusal too (`['error' => ['code' => …, 'message' => …]]`): answer with it as it is, as JSON, and don't log it, since it holds the parts' signed addresses. It throws for an error of yours (a wrong key, a wrong collection) or when the API can't be reached: answer with a 500, and the page tries again where that's safe. (PHP does that by itself when `display_errors` is off, as it must be on a live site.)
+
+[Upload from a browser](https://docs.octavideo.tech/developers/uploads/browser) has the whole guide. To write the routes yourself instead, startUpload, continueUpload and completeUpload are the calls handleUpload makes. Their part addresses give write access too: var_dump and print_r show them without their signature, but `url`, json_encode and var_export give them whole.
 
 ## Your videos
 
@@ -261,7 +309,7 @@ On PHP 8.2 and later, the key is also hidden from the arguments a stack trace sh
 ## Documentation
 
 - [PHP SDK guide](https://docs.octavideo.tech/developers/sdks/php) and its [reference](https://docs.octavideo.tech/developers/sdks/php/reference)
-- [Secure playback](https://docs.octavideo.tech/developers/secure-playback) and [Upload from your server](https://docs.octavideo.tech/developers/uploads)
+- [Secure playback](https://docs.octavideo.tech/developers/secure-playback) and [Upload from your server](https://docs.octavideo.tech/developers/uploads), and [from a browser](https://docs.octavideo.tech/developers/uploads/browser)
 - [Errors](https://docs.octavideo.tech/developers/errors): every code the API answers with
 - [API reference](https://docs.octavideo.tech/api-reference)
 - [Build it step by step](https://docs.octavideo.tech/developers/tutorial): a page that plays a protected video, and a script that uploads new ones

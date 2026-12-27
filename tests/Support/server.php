@@ -12,6 +12,7 @@ declare(strict_types=1);
 //   /put/ok             reads the body, answers 200 with ETag "<md5 of the body>"
 //   /put/no-etag        reads the body, answers 200 without an ETag
 //   /put/refuse-early   answers 403 AccessDenied as soon as the headers are in, then closes without reading the body
+//   /put/cut/<status>   reads the body, answers that status and part of an answer, then closes
 //   /put/hang           reads the body, never answers (until the client gives up)
 //   /api/otp            reads the body, answers 201 with an OTP
 //   /api/stall          answers 201 and the start of a body, then nothing more
@@ -117,6 +118,9 @@ function handle($client, string $logFile): void
         $log('');
         $answer(403, ['Content-Type: application/xml'], '<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>Request has expired</Message></Error>');
         stream_socket_shutdown($client, STREAM_SHUT_RDWR);
+    } elseif (preg_match('~^/put/cut/(\d{3})~', $path, $m) === 1) {
+        $log($readBody());
+        fwrite($client, "HTTP/1.1 {$m[1]} Status\r\nETag: \"cut\"\r\nContent-Length: 1000\r\n\r\n<Error><Code>AccessDenied</Code>");
     } elseif (str_starts_with($path, '/put/hang')) {
         $log($readBody());
         $waitForClose();

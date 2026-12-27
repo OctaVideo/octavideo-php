@@ -20,6 +20,7 @@ use OctaVideo\Internal\Source;
 use OctaVideo\Internal\Text;
 use OctaVideo\Internal\TransportFailure;
 use OctaVideo\Internal\UploadEngine;
+use OctaVideo\Internal\UploadHandler;
 use OctaVideo\Internal\UploadPlan;
 
 /**
@@ -32,11 +33,13 @@ use OctaVideo\Internal\UploadPlan;
  * ```
  *
  * The key stays on your server: never send it to a browser. Every exception is an `Exception\OctaVideoException`.
+ *
+ * @phpstan-import-type UploadAnswer from UploadHandler
  */
 final class OctaVideo
 {
     /** This SDK's version, sent in the User-Agent. */
-    public const VERSION = '0.2.0';
+    public const VERSION = '0.3.0';
     public const DEFAULT_API_URL = 'https://api.octavideo.tech';
     public const DEFAULT_PLAYER_URL = 'https://player.octavideo.tech';
 
@@ -46,6 +49,8 @@ final class OctaVideo
     // Complete assembles the parts in storage before it answers: give it at least this long.
     private const MIN_COMPLETE_TIMEOUT = 60.0;
     private const MAX_PART_URLS = 100; // per getPartUrls call: the API's limit
+    // Unfinished uploads with the same title and size that uploadFile compares with the file, newest first.
+    private const MAX_ALIKE = 5;
     private const HEADER_SAFE = '/^[\x21-\x7e]+$/D'; // printable ASCII, no spaces: what a Bearer token can hold
     private const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
@@ -391,9 +396,56 @@ final class OctaVideo
     }
 
     /**
+     * Answers @octavideo/uploader's `createUploader`: the one route your server needs for uploads from a page. Check
+     * first that the signed-in user may upload here, then answer the page with the result as it is, as JSON:
+     *
+     * ```php
+     * echo json_encode($octa->handleUpload(
+     *     file_get_contents('php://input'),
+     *     userId: $user->id,
+     *     onUploaded: fn (Video $video) => save($lesson, $video->id),
+     * ));
+     * ```
+     *
+     * The file never passes through your server, and there's nothing to store for the upload: the page keeps its name,
+     * signed with your API key for this user. A refusal comes back as `['error' => ['code' => …, 'message' => …]]` for
+     * the page. An error of yours or a passing one (a wrong key, the API restarting) is thrown. Don't log the answer:
+     * it holds the parts' signed addresses.
+     *
+     * @param mixed           $request      The request's JSON body: its text, or decoded (an array or a stdClass).
+     * @param string|int      $userId       Your own ID for the signed-in user, from your session, never from the page.
+     *                                      An upload can be continued, completed or cancelled only by the user who
+     *                                      started it.
+     * @param string|null     $title        The video's title, 1 to 255 characters. Default: the one the page sends.
+     * @param string|null     $description  Up to 5000 characters. Default: the one the page sends, if any.
+     * @param string|null     $collectionId A collection of this library to put the video in.
+     * @param int|null        $maxSizeBytes Refuses a larger file, before anything is sent. The API's own limit is 5 GB.
+     * @param (callable(Video): mixed)|null $onUploaded Called once OctaVideo has the whole file, before the page is
+     *                                      told: save `$video->id` here. If it throws, so does handleUpload, and the
+     *                                      page asks again: it can be called more than once for the same video.
+     * @return array<string, mixed>
+     * @phpstan-return UploadAnswer
+     */
+    public function handleUpload(
+        mixed $request,
+        mixed $userId, // checked by UploadHandler: PHP would turn a false (nobody signed in) into the user "0"
+        ?string $title = null,
+        ?string $description = null,
+        ?string $collectionId = null,
+        ?int $maxSizeBytes = null,
+        ?callable $onUploaded = null,
+    ): array {
+        return (new UploadHandler($this, $this->apiKey))
+            ->answer($request, $userId, $title, $description, $collectionId, $maxSizeBytes, $onUploaded);
+    }
+
+    /**
      * Uploads a whole file: a path on disk, or a readable, seekable stream. Starts the upload, sends the parts
-     * (several at once, each retried), then completes it, and returns the video, QUEUED for encoding. If it stops
-     * after the video exists, an UploadException says which video: `resumeUpload()` continues it.
+     * (several at once, each retried), then completes it, and returns the video, QUEUED for encoding.
+     *
+     * If it stops, or the process dies, the same call again continues: it looks in the library for an unfinished upload
+     * with the same title, description, collection and size, compares the parts storage has with the file (MD5), and
+     * sends only the others. Storage keeps an unfinished upload's parts for one day.
      *
      * An upload takes as long as the file needs: run it in a CLI script or a queue worker, not in a web request.
      *
@@ -404,7 +456,8 @@ final class OctaVideo
      *                                                                   (54 minutes; a part's address works for an
      *                                                                   hour). Default 1800. On a slow uplink, lower
      *                                                                   `concurrency`.
-     * @param (callable(Upload): mixed)|null               $onCreated    Called once the video exists, before any part
+     * @param (callable(Upload): mixed)|null               $onCreated    Called once the video exists (a new one, or the
+     *                                                                   unfinished one being continued), before any part
      *                                                                   is sent: keep `$upload->id` to resume or cancel
      *                                                                   it later. If it throws, uploadFile throws an
      *                                                                   UploadException with the video's ID.
@@ -430,7 +483,13 @@ final class OctaVideo
             if ($source->size === 0) {
                 throw new InvalidArgumentException('The file is empty.');
             }
-            $upload = $this->createUpload($title, $source->size, $description, $collectionId);
+            $found = $this->unfinished($source, $title, $description, $collectionId);
+            if ($found !== null) {
+                [$upload, $plan] = $found;
+            } else {
+                $upload = $this->createUpload($title, $source->size, $description, $collectionId);
+                $plan = UploadPlan::fresh($upload, $source->size);
+            }
             if ($onCreated !== null) {
                 try {
                     $onCreated($upload);
@@ -438,7 +497,7 @@ final class OctaVideo
                     throw new UploadException($upload->id, $e); // the video exists: its ID must reach the caller
                 }
             }
-            return $this->engine()->send($source, UploadPlan::fresh($upload, $source->size), $concurrency, $partTimeout, $onProgress);
+            return $this->engine()->send($source, $plan, $concurrency, $partTimeout, $onProgress);
         } finally {
             $source->close();
         }
@@ -471,6 +530,59 @@ final class OctaVideo
         } finally {
             $source->close();
         }
+    }
+
+    /**
+     * An unfinished upload of this very file, from an earlier call that stopped: the newest one whose parts match, and
+     * what's left to send.
+     *
+     * @return array{Upload, UploadPlan}|null
+     */
+    private function unfinished(Source $source, string $title, ?string $description, ?string $collectionId): ?array
+    {
+        if (preg_match('/^.{1,255}\z/su', $title) !== 1) {
+            return null; // empty, too long or not UTF-8: createUpload() refuses it, and says why
+        }
+        $alike = array_filter(
+            $this->listVideos(perPage: 100, status: VideoStatus::UPLOADING, q: $title)->videos,
+            static fn (VideoListItem $v): bool => $v->title === $title
+                && $v->declaredSizeBytes === $source->size
+                && ($v->description ?? '') === ($description ?? '')
+                && ($v->collectionId ?? '') === strtolower($collectionId ?? ''),
+        );
+        foreach (array_slice($alike, 0, self::MAX_ALIKE) as $video) {
+            try {
+                $progress = $this->getUploadProgress($video->id);
+            } catch (ApiException $e) {
+                // Over: storage has dropped its parts, or someone cancelled it.
+                if ($e->errorCode === 'upload_closed' || $e->errorCode === 'video_not_found') {
+                    continue;
+                }
+                throw $e;
+            }
+            if ($progress->status !== VideoStatus::UPLOADING || $progress->declaredSizeBytes !== $source->size) {
+                continue;
+            }
+            $plan = UploadPlan::resume($progress, $source->size);
+            if (!$plan->matches($source)) {
+                continue;
+            }
+            $upload = new Upload(
+                $video->id,
+                $video->libraryId,
+                $video->collectionId,
+                $video->title,
+                $video->description,
+                $video->status,
+                $video->declaredSizeBytes,
+                $video->sourceSizeBytes,
+                $video->createdAt,
+                $progress->partSizeBytes,
+                $progress->partCount,
+            );
+            return [$upload, $plan];
+        }
+        return null;
     }
 
     /** @return array<string, mixed> What var_dump and print_r show: the settings, never the key. */

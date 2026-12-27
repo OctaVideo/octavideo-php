@@ -23,6 +23,7 @@ final class FakeApi implements Transport
     /**
      * @param (\Closure(): Answer)|null           $progress The answer to GET …/upload.
      * @param (\Closure(int, int): Answer)|null   $parts    The answer to GET …/upload/parts, given from and to.
+     * @param list<array<string, mixed>>          $list     The library's unfinished uploads: rows made with row().
      */
     public function __construct(
         private readonly int $size,
@@ -30,6 +31,7 @@ final class FakeApi implements Transport
         public string $storageUrl = 'http://127.0.0.1:9/put/ok',
         private readonly ?\Closure $progress = null,
         private readonly ?\Closure $parts = null,
+        public array $list = [],
     ) {
     }
 
@@ -45,6 +47,19 @@ final class FakeApi implements Transport
             'part_size_bytes' => $this->partSize,
             'part_count' => (int) ceil($this->size / $this->partSize),
         ];
+    }
+
+    /**
+     * A row of the list, as an upload that stopped leaves it.
+     *
+     * @param array<string, mixed> $over
+     * @return array<string, mixed>
+     */
+    public function row(array $over = []): array
+    {
+        $row = [...$this->video('UPLOADING'), 'description' => null, 'collection_id' => null, 'error' => null, 'duration_s' => null, ...$over];
+        unset($row['part_size_bytes'], $row['part_count']); // the list doesn't say
+        return $row;
     }
 
     public function partUrl(int $n): string
@@ -67,6 +82,10 @@ final class FakeApi implements Transport
         $base = '/v1/' . Fixtures::LIBRARY_ID . '/videos';
         $video = $base . '/' . self::VIDEO_ID;
         return match ("{$method} {$path}") {
+            "GET {$base}" => Fixtures::json(200, [
+                'data' => $this->list,
+                'meta' => ['page' => 1, 'per_page' => 100, 'total' => count($this->list), 'next_cursor' => null, 'counts' => (object) []],
+            ]),
             "POST {$base}" => Fixtures::json(201, ['data' => $this->video('UPLOADING')]),
             "GET {$video}/upload/parts" => $this->parts !== null
                 ? ($this->parts)((int) $query['from'], (int) $query['to'])
@@ -88,6 +107,12 @@ final class FakeApi implements Transport
             ]]),
             default => Fixtures::json(404, ['error' => ['code' => 'not_found', 'message' => "No route {$method} {$path}"]]),
         };
+    }
+
+    /** How many uploads were started. */
+    public function creates(): int
+    {
+        return count(array_filter($this->calls('/videos'), static fn (SeenRequest $r): bool => $r->method === 'POST'));
     }
 
     /** @return list<SeenRequest> */

@@ -336,11 +336,81 @@ final class UploadEngineTest extends TestCase
     public function testAnUploadClosedMeanwhileStopsAtOnceNoRetry(): void
     {
         $this->partUrlsError = static fn (): \Throwable => new \OctaVideo\Exception\ConflictException(409, 'upload_closed', 'The upload is closed.');
+        $this->getVideo = static fn (): Video => self::video('FAILED', 4); // cancelled
         $putter = new FakePutter();
         $e = self::failure(fn () => $this->send($putter, random_bytes(4), 4));
         self::assertInstanceOf(\OctaVideo\Exception\ConflictException::class, $e->getPrevious());
         self::assertCount(1, $this->urlCalls);
         self::assertSame([], $putter->started);
+        self::assertSame(1, $this->videoCalls);
+        self::assertSame([], $this->clock->sleeps);
+    }
+
+    private static function noSuchUpload(): FakePutter
+    {
+        return new FakePutter(static fn (int $n): PutResult => new PutResult($n, 404, null, 'NoSuchUpload'));
+    }
+
+    /** @return iterable<string, array{'parts'|'addresses'|'complete'}> */
+    public static function closings(): iterable
+    {
+        yield 'storage says NoSuchUpload' => ['parts'];
+        yield 'the API says upload_closed, asked for addresses' => ['addresses'];
+        yield 'the API says upload_closed, asked to complete' => ['complete'];
+    }
+
+    #[DataProvider('closings')]
+    public function testAnUploadAnotherRunCompletedGivesItsVideoOnceTheApiNotesIt(string $where): void
+    {
+        $closed = static fn (): \Throwable => new \OctaVideo\Exception\ConflictException(409, 'upload_closed', 'The upload is closed.');
+        $this->partUrlsError = $where === 'addresses' ? $closed : null;
+        $this->complete = $where === 'complete' ? static fn (): Video => throw $closed() : null;
+        foreach (['QUEUED', 'PROCESSING', 'READY'] as $status) {
+            $this->videoCalls = 0;
+            $this->clock->sleeps = [];
+            $this->completes = [];
+            $this->getVideo = fn (): Video => self::video($this->videoCalls < 3 ? 'UPLOADING' : $status, 8);
+            $video = $this->send($where === 'parts' ? self::noSuchUpload() : new FakePutter(), random_bytes(8), 4);
+            self::assertSame($status, $video->status);
+            self::assertSame(3, $this->videoCalls);
+            self::assertSame([0.25, 0.25], $this->clock->sleeps);
+            self::assertCount($where === 'complete' ? 1 : 0, $this->completes);
+        }
+    }
+
+    public function testNoSuchUploadOnACancelledUploadIsStoragesErrorAtOnce(): void
+    {
+        $this->getVideo = static fn (): Video => self::video('FAILED', 4);
+        $e = self::failure(fn () => $this->send(self::noSuchUpload(), random_bytes(4), 4));
+        $cause = $e->getPrevious();
+        self::assertInstanceOf(StorageException::class, $cause);
+        self::assertSame('NoSuchUpload', $cause->errorCode);
+        self::assertSame(1, $this->videoCalls);
+        self::assertSame([], $this->clock->sleeps);
+    }
+
+    public function testNoSuchUploadOnAnUploadNobodyCompletesIsStoragesErrorAfter5Seconds(): void
+    {
+        $this->getVideo = static fn (): Video => self::video('UPLOADING', 4);
+        $e = self::failure(fn () => $this->send(self::noSuchUpload(), random_bytes(4), 4));
+        self::assertInstanceOf(StorageException::class, $e->getPrevious());
+        self::assertSame(5.0, array_sum($this->clock->sleeps));
+        self::assertSame(21, $this->videoCalls);
+    }
+
+    public function testNoSuchUploadWhenTheVideoCantBeReadIsStoragesErrorNotThatOne(): void
+    {
+        $this->getVideo = static fn (): Video => throw new ConnectionException("Couldn't reach https://api.octavideo.tech.");
+        $e = self::failure(fn () => $this->send(self::noSuchUpload(), random_bytes(4), 4));
+        self::assertInstanceOf(StorageException::class, $e->getPrevious());
+        self::assertSame(1, $this->videoCalls);
+    }
+
+    public function testAnotherRefusalFromStorageNeverLooksTheVideoUp(): void
+    {
+        $e = self::failure(fn () => $this->send(new FakePutter(static fn (int $n): PutResult => new PutResult($n, 404, null, 'NoSuchKey')), random_bytes(4), 4));
+        self::assertInstanceOf(StorageException::class, $e->getPrevious());
+        self::assertSame(0, $this->videoCalls);
     }
 
     public function testAnAddressThatIsNotAnHttpUrlStopsTheUpload(): void

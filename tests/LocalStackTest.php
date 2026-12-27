@@ -11,16 +11,19 @@ use OctaVideo\Exception\UploadException;
 use OctaVideo\OctaVideo;
 use OctaVideo\Upload;
 use OctaVideo\UploadProgressEvent;
+use OctaVideo\Video;
 use PHPUnit\Framework\TestCase;
 
 /**
  * Against a LOCAL octavideo-api stack only: set OCTAVIDEO_TEST_SEED to the JSON that a throwaway local account's seed
  * wrote ({ api_url, library, ready_video, uploading_video, api_key }). Skipped otherwise. Never production: each run
- * creates OTPs. OCTAVIDEO_TEST_UPLOADS=1 also uploads files (about 34 MiB a run): only when the local API's storage is
+ * creates OTPs. OCTAVIDEO_TEST_UPLOADS=1 also uploads files (about 150 MiB a run): only when the local API's storage is
  * a local S3 store, never a shared bucket.
  */
 final class LocalStackTest extends TestCase
 {
+    private const THREE_PARTS = 33 * 1024 * 1024; // 16 MiB, 16 MiB and 1 MiB
+
     /** @var array{api_url: string, library: string, ready_video: string, uploading_video: string, api_key: string} */
     private array $seed;
     private OctaVideo $octa;
@@ -102,6 +105,20 @@ final class LocalStackTest extends TestCase
         $this->octa->getVideo('00000000-0000-4000-8000-000000000000');
     }
 
+    /** A file of random bytes on disk, a MiB at a time. */
+    private static function randomFile(int $size): string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'octa-php-');
+        self::assertIsString($path);
+        $file = fopen($path, 'wb');
+        self::assertIsResource($file);
+        for ($written = 0; $written < $size; $written += 1024 * 1024) {
+            fwrite($file, random_bytes(1024 * 1024));
+        }
+        fclose($file);
+        return $path;
+    }
+
     public function testUploadsASmallFileWhichIsThenQueuedWithItsSize(): void
     {
         $this->uploads();
@@ -118,18 +135,9 @@ final class LocalStackTest extends TestCase
     public function testResumesAnUploadThatStoppedAfterItsFirstPartSendingOnlyTheRest(): void
     {
         $this->uploads();
-        // 3 parts: 16 MiB, 16 MiB and 1 MiB, on disk.
-        $size = 33 * 1024 * 1024;
-        $path = tempnam(sys_get_temp_dir(), 'octa-php-');
-        self::assertIsString($path);
+        $size = self::THREE_PARTS;
+        $path = self::randomFile($size);
         try {
-            $file = fopen($path, 'wb');
-            self::assertIsResource($file);
-            for ($written = 0; $written < $size; $written += 1024 * 1024) {
-                fwrite($file, random_bytes(1024 * 1024));
-            }
-            fclose($file);
-
             $videoId = '';
             try {
                 $this->octa->uploadFile(
@@ -164,6 +172,102 @@ final class LocalStackTest extends TestCase
         } finally {
             unlink($path);
         }
+    }
+
+    public function testUploadFileAgainContinuesByItselfForAwkwardTitlesTooAndNeverWithAnotherFile(): void
+    {
+        $this->uploads();
+        $title = '100%_off \\ "Lesson" درس \'ü\' ' . bin2hex(random_bytes(8));
+        $path = self::randomFile(self::THREE_PARTS);
+        $other = "{$path}-other";
+        $stop = function () use ($path, $title): string {
+            try {
+                $this->octa->uploadFile($path, $title, concurrency: 1, onProgress: static fn () => throw new \RuntimeException('stop after the first part'));
+            } catch (UploadException $e) {
+                return $e->videoId;
+            }
+            self::fail('No exception.');
+        };
+        try {
+            $first = $stop();
+            copy($path, $other);
+            $file = fopen($other, 'r+b');
+            self::assertIsResource($file);
+            $byte = (string) fread($file, 1);
+            rewind($file);
+            fwrite($file, $byte ^ "\x01");
+            fclose($file);
+            self::assertNotSame($first, $this->octa->uploadFile($other, $title)->id);
+
+            $created = [];
+            $parts = 0;
+            $video = $this->octa->uploadFile(
+                $path,
+                $title,
+                onCreated: static function (Upload $upload) use (&$created): void {
+                    $created[] = [$upload->id, $upload->partCount];
+                },
+                onProgress: static function () use (&$parts): void {
+                    $parts++;
+                },
+            );
+            self::assertSame([$first, 'QUEUED', self::THREE_PARTS], [$video->id, $video->status, $video->sourceSizeBytes]);
+            self::assertSame([[$first, 3]], $created);
+            self::assertSame(2, $parts);
+
+            // Complete: the same call is a new video, and so is one whose upload was cancelled.
+            $cancelled = $stop();
+            self::assertNotSame($first, $cancelled);
+            $this->octa->abortUpload($cancelled);
+            self::assertNotContains($this->octa->uploadFile($path, $title)->id, [$first, $cancelled]);
+        } finally {
+            foreach ([$path, $other] as $made) {
+                if (is_file($made)) {
+                    unlink($made);
+                }
+            }
+        }
+    }
+
+    public function testAnswersAPagesUploadFromStartToCompleteAndRefusesAnotherUser(): void
+    {
+        $this->uploads();
+        $uploaded = [];
+        $post = function (array $body, int $userId = 7) use (&$uploaded): array {
+            $answer = $this->octa->handleUpload(
+                json_encode($body, JSON_THROW_ON_ERROR),
+                userId: $userId,
+                onUploaded: static function (Video $video) use (&$uploaded): void {
+                    $uploaded[] = $video->id;
+                },
+            );
+            /** @var array<string, mixed> */
+            return json_decode(json_encode($answer, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+        };
+        $start = $post(['action' => 'start', 'sizeBytes' => 64, 'title' => 'SDK test (PHP): one route']);
+        self::assertSame([1], array_column($start['partUrls'], 'partNumber'));
+        $upload = $start['upload'];
+        self::assertSame('upload_incomplete', $post(['action' => 'complete', 'upload' => $upload])['error']['code'] ?? null);
+        self::assertSame('invalid_upload', $post(['action' => 'continue', 'upload' => $upload], 8)['error']['code'] ?? null);
+
+        // What the page does: the part's bytes to its address, nothing else.
+        $put = curl_init($start['partUrls'][0]['url']);
+        self::assertNotFalse($put);
+        curl_setopt_array($put, [
+            CURLOPT_CUSTOMREQUEST => 'PUT',
+            CURLOPT_POSTFIELDS => random_bytes(64),
+            CURLOPT_HTTPHEADER => ['Content-Type:', 'Expect:'],
+            CURLOPT_RETURNTRANSFER => true,
+        ]);
+        curl_exec($put);
+        self::assertSame(200, curl_getinfo($put, CURLINFO_RESPONSE_CODE));
+
+        $again = $post(['action' => 'continue', 'upload' => $upload]);
+        self::assertSame([[], [1]], [$again['partUrls'], array_column($again['uploadedParts'], 'partNumber')]);
+        self::assertSame(['videoId' => $start['videoId'], 'status' => 'QUEUED'], $post(['action' => 'complete', 'upload' => $upload]));
+        self::assertSame($start['videoId'], $post(['action' => 'complete', 'upload' => $upload])['videoId'] ?? null);
+        self::assertSame([$start['videoId'], $start['videoId']], $uploaded);
+        self::assertSame('upload_closed', $post(['action' => 'cancel', 'upload' => $upload])['error']['code'] ?? null);
     }
 
     public function testStartsAndContinuesAnUploadForTheBrowserThenCancelsIt(): void

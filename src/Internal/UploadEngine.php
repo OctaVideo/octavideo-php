@@ -30,6 +30,8 @@ final class UploadEngine
     // 55 minutes, so a PUT always ends within the hour, whenever storage checks the expiry.
     private const URL_LIFE = 3300.0;
     public const MAX_PART_TIMEOUT = self::URL_LIFE - 60.0;
+    private const SETTLE = 5.0;
+    private const SETTLE_POLL = 0.25;
 
     /** @var list<PutResult> PUTs that ended while the engine waited on something else, for the loop to see. */
     private array $ended = [];
@@ -74,10 +76,40 @@ final class UploadEngine
         try {
             $parts = $this->sendMissing($source, $plan, $concurrency, $partTimeout, $onProgress);
             return $this->complete($plan->videoId, $parts);
-        } catch (UploadException $e) {
-            throw $e;
         } catch (\Throwable $e) {
-            throw new UploadException($plan->videoId, $e);
+            $video = self::isUploadGone($e) ? $this->completedElsewhere($plan->videoId) : null;
+            if ($video !== null) {
+                return $video;
+            }
+            throw $e instanceof UploadException ? $e : new UploadException($plan->videoId, $e);
+        }
+    }
+
+    /** Storage or the API no longer has the upload: cancelled, dropped, or completed by another run of the same upload. */
+    private static function isUploadGone(\Throwable $e): bool
+    {
+        return ($e instanceof StorageException && $e->errorCode === 'NoSuchUpload')
+            || ($e instanceof ApiException && $e->errorCode === 'upload_closed');
+    }
+
+    /**
+     * The video, if another run completed it. Storage closes the upload a moment before the API notes it: waits up to
+     * 5 s.
+     */
+    private function completedElsewhere(string $videoId): ?Video
+    {
+        for ($end = $this->clock->now() + self::SETTLE; ; $this->clock->sleep(self::SETTLE_POLL)) {
+            try {
+                $video = ($this->getVideo)($videoId);
+            } catch (OctaVideoException) {
+                return null;
+            }
+            if (VideoStatus::isHandedOff($video->status)) {
+                return $video;
+            }
+            if ($video->status !== VideoStatus::UPLOADING || $this->clock->now() >= $end) {
+                return null;
+            }
         }
     }
 
