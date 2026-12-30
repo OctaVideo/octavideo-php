@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace OctaVideo\Tests;
 
 use OctaVideo\Exception\AuthenticationException;
+use OctaVideo\Exception\BadRequestException;
 use OctaVideo\Exception\ConflictException;
 use OctaVideo\Exception\NotFoundException;
 use OctaVideo\Exception\UploadException;
@@ -62,6 +63,26 @@ final class LocalStackTest extends TestCase
         self::assertGreaterThan(110, $seconds);
         self::assertLessThan(130, $seconds);
         self::assertStringEndsWith('/embed/' . $this->seed['ready_video'] . '?otp=' . $otp->otp, $this->octa->embedUrl($otp));
+    }
+
+    /** The API ignores a field it doesn't know, so an OTP that's created proves nothing: these refusals name the fields. */
+    public function testLimitsAViewersScreens(): void
+    {
+        $video = $this->seed['ready_video'];
+        $this->octa->createOtp($video, userId: 'student-42', maxScreens: 10);
+        $this->octa->createOtp($video, userId: 42);
+        $refused = function (string|int|null $userId, ?int $maxScreens) use ($video): array {
+            try {
+                $this->octa->createOtp($video, userId: $userId, maxScreens: $maxScreens);
+            } catch (BadRequestException $e) {
+                return array_map(static fn ($field) => "{$field->field} {$field->code}", $e->fields);
+            }
+            self::fail('No exception.');
+        };
+        self::assertSame(['user_id required_with'], $refused(null, 2));
+        self::assertSame(['user_id min'], $refused('', null));
+        self::assertSame(['max_screens min'], $refused('student-42', 0));
+        self::assertSame(['max_screens max'], $refused('student-42', 11));
     }
 
     public function testRefusesAVideoThatIsStillUploading(): void

@@ -77,6 +77,8 @@ $otp = $octa->createOtp(
     $videoId,                    // a READY video in this library
     ttl: 600,                    // 30 to 3600 seconds (default 300); reusable until it expires
     watermark: $viewer->email,   // text drawn over the video for this viewer, up to 255 characters
+    userId: $viewer->id,         // your own ID for the viewer, needed with maxScreens (from 0.4.0)
+    maxScreens: 2,               // how many screens this viewer can watch on at once, 1 to 10 (default: no limit)
     // ip binds playback to one viewer IP: not available yet (the API answers ip_binding_unavailable)
 );
 
@@ -87,6 +89,17 @@ $same = $octa->embedUrl($videoId, $otp->otp); // the same URL, from the two stri
 ```
 
 The API checks the values, not the package. A ttl of 10, or an ip that isn't an IP address, comes back as a validation error that names the field.
+
+### Limiting a viewer's screens
+
+From 0.4.0. userId and maxScreens, together, keep one account from being shared by many people.
+
+- **The newest screens play.** Past the limit, the viewer's oldest screen stops within about a minute. Loading the page again plays there again, as the newest screen.
+- **Use one ID per viewer, always the same,** such as your database's ID for them: up to 255 characters. OctaVideo stores only its hash. The limit covers all the library's videos.
+- **Send both in every OTP you make for that viewer.** A screen whose OTP has no limit isn't counted.
+- **A visitor who isn't signed in has no ID:** leave both out. 0 is refused, since all your visitors would count as one viewer.
+- **A screen counts while it plays.** A closed page frees its place within 2 minutes, and so does a long pause.
+- **A reload is a new screen,** and so is the next video. The page it replaces can count for up to 2 more minutes, so with a limit of 2 or more, reloading on one device can stop another. A limit with one screen to spare avoids that.
 
 ## Uploading a video
 

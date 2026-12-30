@@ -67,6 +67,41 @@ final class OtpTest extends ClientTestCase
         self::assertSame('ip_binding_unavailable', $e->errorCode);
     }
 
+    public function testSendsTheViewersIdAndTheirScreenLimit(): void
+    {
+        $f = Fixtures::otp('created-screen-limit');
+        $transport = new FakeTransport(Fixtures::answer($f));
+        $this->client($transport)->createOtp(self::VIDEO_ID, userId: 'student-42', maxScreens: 2);
+        self::assertSame(Fixtures::request($f)['body'], $transport->last()->json());
+    }
+
+    public function testSendsANumericUserIdAsText(): void
+    {
+        $transport = new FakeTransport(Fixtures::answer(Fixtures::otp('created-screen-limit')));
+        $this->client($transport)->createOtp(self::VIDEO_ID, userId: 42, maxScreens: 1);
+        self::assertSame(['video_id' => self::VIDEO_ID, 'user_id' => '42', 'max_screens' => 1], $transport->last()->json());
+    }
+
+    public function testRefusesTheIdOfASignedOutVisitor(): void
+    {
+        $transport = new FakeTransport();
+        foreach ([0, '0'] as $userId) {
+            $e = self::thrown(InvalidArgumentException::class, fn () => $this->client($transport)->createOtp(self::VIDEO_ID, userId: $userId));
+            self::assertStringContainsString('userId must be your own ID', $e->getMessage());
+        }
+        self::assertCount(0, $transport->seen);
+    }
+
+    public function testLeavesMaxScreensWithoutAUserIdToTheApiWhichRefusesIt(): void
+    {
+        $f = Fixtures::otp('max-screens-without-user-id');
+        $transport = new FakeTransport(Fixtures::answer($f));
+        $e = self::thrown(BadRequestException::class, fn () => $this->client($transport)->createOtp(self::VIDEO_ID, maxScreens: 2));
+        self::assertSame(Fixtures::request($f)['body'], $transport->last()->json());
+        self::assertInstanceOf(ApiException::class, $e);
+        self::assertSame(['user_id required_with'], array_map(static fn ($field) => "{$field->field} {$field->code}", $e->fields));
+    }
+
     public function testEncodesTheLibraryIdAndUsesApiUrlWithoutATrailingSlash(): void
     {
         $transport = new FakeTransport(Fixtures::answer(Fixtures::otp('created')));
@@ -85,6 +120,7 @@ final class OtpTest extends ClientTestCase
         yield 'validation-failed' => ['validation-failed', BadRequestException::class, 400, 'validation_failed'];
         yield 'malformed-json' => ['malformed-json', BadRequestException::class, 400, 'bad_body'];
         yield 'ip-binding-unavailable' => ['ip-binding-unavailable', BadRequestException::class, 400, 'ip_binding_unavailable'];
+        yield 'max-screens-without-user-id' => ['max-screens-without-user-id', BadRequestException::class, 400, 'validation_failed'];
     }
 
     /** @param class-string<ApiException> $class */

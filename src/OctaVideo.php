@@ -39,7 +39,7 @@ use OctaVideo\Internal\UploadPlan;
 final class OctaVideo
 {
     /** This SDK's version, sent in the User-Agent. */
-    public const VERSION = '0.3.0';
+    public const VERSION = '0.4.0';
     public const DEFAULT_API_URL = 'https://api.octavideo.tech';
     public const DEFAULT_PLAYER_URL = 'https://player.octavideo.tech';
 
@@ -136,9 +136,21 @@ final class OctaVideo
      * @param string|null $ip        Binds playback to one viewer IP. **Not available yet:** the API answers 400
      *                               `ip_binding_unavailable`.
      * @param string|null $watermark Text drawn over the video for this viewer, up to 255 characters.
+     * @param string|int|null $userId     Your own ID for the viewer, up to 255 characters: the same one in every OTP
+     *                                    you make for them. OctaVideo stores only its hash. Needed with `$maxScreens`.
+     *                                    Leave it out for a visitor who isn't signed in: 0 is refused.
+     * @param int|null        $maxScreens How many screens this `$userId` can watch on at once, across the library: 1
+     *                                    to 10 (the API refuses others). Null: no limit. Past it the newest screens
+     *                                    play, and the oldest stops within about a minute.
      */
-    public function createOtp(string $videoId, ?int $ttl = null, ?string $ip = null, ?string $watermark = null): PlaybackOtp
-    {
+    public function createOtp(
+        string $videoId,
+        ?int $ttl = null,
+        ?string $ip = null,
+        ?string $watermark = null,
+        string|int|null $userId = null,
+        ?int $maxScreens = null,
+    ): PlaybackOtp {
         $body = ['video_id' => $videoId];
         if ($ttl !== null) {
             $body['ttl'] = $ttl;
@@ -148,6 +160,19 @@ final class OctaVideo
         }
         if ($watermark !== null) {
             $body['watermark'] = $watermark;
+        }
+        if ($userId !== null) {
+            // 0 is what many systems call a signed-out visitor (and what PHP makes of false): all of them would be
+            // one viewer, and share its screens.
+            if ((string) $userId === '0') {
+                throw new InvalidArgumentException(
+                    "userId must be your own ID for the signed-in viewer, not 0. Leave it out for a visitor who isn't signed in.",
+                );
+            }
+            $body['user_id'] = (string) $userId; // the API takes text only
+        }
+        if ($maxScreens !== null) {
+            $body['max_screens'] = $maxScreens;
         }
         [$status, $answer] = $this->request('POST', "/v1/{$this->lib()}/otp", body: $body);
         return Reader::otp($status, $answer['data'] ?? null);
